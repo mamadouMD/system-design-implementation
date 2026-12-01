@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chapter 6: Distributed Key-Value Store — Visual Explorer</title>
+  <meta
+    name="description"
+    content="Interactive visual explorer for Chapter 6 (Design a Key-Value Store) of Alex Xu's System Design Interview: Consistent Hashing, N/W/R Quorums, Vector Clocks, Gossip, Hinted Handoff, Merkle Trees, and LSM-Tree storage."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-kicker">System Design Implementation · Ch. 6</div>
+        <h1>Distributed Key-Value Store</h1>
+      </div>
+
+      <div class="topbar-meta">
+        <div id="header-quorum-badge" class="status-pill status-strong">
+          N=3 · W=2 · R=2 · Strong Consistency
+        </div>
+        <button id="btn-reset-cluster" class="btn btn-ghost" type="button">
+          Reset Cluster
+        </button>
+      </div>
+    </header>
+
+    <!-- Guided Chapter 6 Scenarios -->
+    <section class="scenarios-strip" aria-label="Guided Chapter 6 Scenarios">
+      <div class="scenarios-label">Guided Labs</div>
+      <div class="scenarios-list">
+        <button class="scenario-btn" data-scenario="hinted_handoff" type="button">
+          1. Sloppy Quorum &amp; Hinted Handoff
+        </button>
+        <button class="scenario-btn" data-scenario="vector_clock_conflict" type="button">
+          2. Partition &amp; Vector Clock Conflict
+        </button>
+        <button class="scenario-btn" data-scenario="merkle_anti_entropy" type="button">
+          3. Merkle Tree Anti-Entropy
+        </button>
+        <button class="scenario-btn" data-scenario="lsm_storage_path" type="button">
+          4. LSM-Tree &amp; Bloom Filters
+        </button>
+        <button class="scenario-btn" data-scenario="gossip_failure" type="button">
+          5. Gossip Failure Detection
+        </button>
+      </div>
+    </section>
+
+    <!-- Contextual Lab Narrative Banner -->
+    <aside id="scenario-banner" class="scenario-banner hidden" aria-live="polite">
+      <div class="scenario-banner-body">
+        <strong id="scenario-banner-title"></strong>
+        <p id="scenario-banner-text"></p>
+      </div>
+      <button id="btn-close-banner" class="btn-icon" type="button" aria-label="Dismiss guide">
+        &times;
+      </button>
+    </aside>
+
+    <!-- Primary Workspace Tabs -->
+    <nav class="tab-nav" role="tablist" aria-label="Explorer Views">
+      <button
+        id="tab-ring"
+        class="tab-btn active"
+        role="tab"
+        aria-selected="true"
+        data-view="ring"
+        type="button"
+      >
+        Consistent Hash Ring &amp; Quorums
+      </button>
+      <button
+        id="tab-storage"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        data-view="storage"
+        type="button"
+      >
+        LSM-Tree Storage Engine
+      </button>
+      <button
+        id="tab-failures"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        data-view="failures"
+        type="button"
+      >
+        Failures, Gossip &amp; Merkle Sync
+      </button>
+    </nav>
+
+    <!-- ============================================================ -->
+    <!-- VIEW 1: CONSISTENT HASH RING & QUORUM CONSENSUS               -->
+    <!-- ============================================================ -->
+    <main id="view-ring" class="workspace-view active">
+      <div class="ring-layout">
+        <!-- Left Column: Hash Ring + Cluster Nodes -->
+        <section class="panel ring-panel">
+          <div class="panel-header">
+            <div>
+              <h2>Consistent Hash Ring</h2>
+              <p class="panel-subtitle">
+                32-bit hash space with virtual nodes · clockwise walk picks N unique physical replicas
+              </p>
+            </div>
+            <div class="panel-actions">
+              <button id="btn-add-node" class="btn btn-secondary btn-sm" type="button">
+                + Add Node
+              </button>
+            </div>
+          </div>
+
+          <div class="ring-canvas-wrap">
+            <svg
+              id="hash-ring-svg"
+              viewBox="0 0 460 460"
+              class="hash-ring-svg"
+              role="img"
+              aria-label="Consistent Hash Ring Visualization"
+            ></svg>
+          </div>
+
+          <div class="ring-legend">
+            <span class="legend-item"><i class="dot dot-vnode"></i> Virtual Node</span>
+            <span class="legend-item"><i class="dot dot-key"></i> Active Key Hash</span>
+            <span class="legend-item"><i class="dot dot-replica"></i> Primary Replica (N)</span>
+            <span class="legend-item"><i class="dot dot-hint"></i> Sloppy Hint Stand-in</span>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="nodes-section-header">
+            <h3>Cluster Nodes</h3>
+            <span class="muted-note">Toggle UP / DOWN to simulate server outages</span>
+          </div>
+          <div id="nodes-grid" class="nodes-grid"></div>
+        </section>
+
+        <!-- Right Column: Client Ops + Quorum Config + Trace -->
+        <div class="side-stack">
+          <!-- Client Operations Panel -->
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Client Operations &amp; Quorum</h2>
+                <p class="panel-subtitle">Coordinator routes PUT/GET to N replicas and enforces W / R</p>
+              </div>
+            </div>
+
+            <!-- Quorum Config Bar -->
+            <div class="quorum-controls">
+              <div class="quorum-stepper">
+                <label for="cfg-n">Replicas (N)</label>
+                <div class="stepper-box">
+                  <button class="step-btn" data-cfg="n" data-delta="-1" type="button">−</button>
+                  <span id="cfg-n" class="mono-val">3</span>
+                  <button class="step-btn" data-cfg="n" data-delta="1" type="button">+</button>
+                </div>
+              </div>
+              <div class="quorum-stepper">
+                <label for="cfg-w">Write Quorum (W)</label>
+                <div class="stepper-box">
+                  <button class="step-btn" data-cfg="w" data-delta="-1" type="button">−</button>
+                  <span id="cfg-w" class="mono-val">2</span>
+                  <button class="step-btn" data-cfg="w" data-delta="1" type="button">+</button>
+                </div>
+              </div>
+              <div class="quorum-stepper">
+                <label for="cfg-r">Read Quorum (R)</label>
+                <div class="stepper-box">
+                  <button class="step-btn" data-cfg="r" data-delta="-1" type="button">−</button>
+                  <span id="cfg-r" class="mono-val">2</span>
+                  <button class="step-btn" data-cfg="r" data-delta="1" type="button">+</button>
+                </div>
+              </div>
+              <label class="toggle-control" for="cfg-sloppy">
+                <input id="cfg-sloppy" type="checkbox" checked />
+                <span class="toggle-label">
+                  <strong>Sloppy Quorum</strong>
+                  <small>Hinted handoff on failure</small>
+                </span>
+              </label>
+            </div>
+
+            <div id="quorum-formula-bar" class="formula-bar"></div>
+
+            <!-- PUT / GET Form -->
+            <form id="kv-form" class="kv-form">
+              <div class="form-row">
+                <div class="field">
+                  <label for="input-key">Key</label>
+                  <input id="input-key" type="text" placeholder="e.g. user:ada" value="user:ada" required />
+                </div>
+                <div class="field">
+                  <label for="input-value">Value (for PUT)</label>
+                  <input id="input-value" type="text" placeholder="e.g. Ada Lovelace" value="Ada Lovelace" />
+                </div>
+                <div class="field field-coord">
+                  <label for="select-coordinator">Coordinator</label>
+                  <select id="select-coordinator">
+                    <option value="">Auto (Primary)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-actions">
+                <button id="btn-put" class="btn btn-primary" type="submit">PUT Key</button>
+                <button id="btn-get" class="btn btn-secondary" type="button">GET Key</button>
+                <div id="quick-keys" class="quick-keys"></div>
+              </div>
+            </form>
+
+            <!-- Conflict Resolver (visible only when Vector Clocks detect concurrent siblings) -->
+            <div id="conflict-box" class="conflict-box hidden">
+              <div class="conflict-header">
+                <strong>Vector Clock Conflict Detected — Concurrent Siblings</strong>
+                <span id="conflict-key-badge" class="mono-tag"></span>
+              </div>
+              <p class="conflict-help">
+                Multiple versions have incomparable Vector Clocks (neither is an ancestor of the other).
+                Reconcile the values below and write back with the merged clock to supersede both siblings.
+              </p>
+              <div id="conflict-siblings" class="conflict-siblings"></div>
+              <div class="conflict-resolve-row">
+                <input id="input-resolve-value" type="text" placeholder="Merged / reconciled value" />
+                <button id="btn-resolve-conflict" class="btn btn-primary" type="button">
+                  Resolve &amp; Write Back
+                </button>
+              </div>
+            </div>
+
+            <!-- Last Operation Inspector -->
+            <div id="last-op-card" class="last-op-card"></div>
+          </section>
+
+          <!-- Stored Keys Overview -->
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Distributed Key Map</h2>
+                <p class="panel-subtitle">Click any key to inspect its replicas &amp; vector clocks</p>
+              </div>
+              <span id="keys-count-badge" class="mono-tag">0 keys</span>
+            </div>
+            <div id="keys-table-wrap" class="table-wrap"></div>
+          </section>
+
+          <!-- Live Event Log -->
+          <section class="panel">
+            <div class="panel-header">
+              <h2>Cluster Event Log</h2>
+              <span class="muted-note">Most recent first</span>
+            </div>
+            <div id="event-log" class="event-log"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <!-- ============================================================ -->
+    <!-- VIEW 2: LSM-TREE STORAGE ENGINE                               -->
+    <!-- ============================================================ -->
+    <main id="view-storage" class="workspace-view">
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>Single-Node Storage Engine (LSM-Tree)</h2>
+            <p class="panel-subtitle">
+              Write Path: Append Commit Log (WAL) &rarr; MemTable &rarr; Flush Immutable SSTable + Bloom Filter
+            </p>
+          </div>
+          <div class="panel-actions">
+            <button id="btn-flush-node" class="btn btn-secondary btn-sm" type="button">
+              Flush MemTable
+            </button>
+            <button id="btn-compact-node" class="btn btn-ghost btn-sm" type="button">
+              Compact SSTables
+            </button>
+          </div>
+        </div>
+
+        <div id="storage-node-tabs" class="node-selector-strip"></div>
+
+        <div class="lsm-pipeline-bar">
+          <div class="pipe-step">
+            <span class="pipe-num">1</span>
+            <div>
+              <strong>Commit Log (WAL)</strong>
+              <small>Sequential append for crash durability</small>
+            </div>
+          </div>
+          <span class="pipe-arrow">&rarr;</span>
+          <div class="pipe-step">
+            <span class="pipe-num">2</span>
+            <div>
+              <strong>MemTable (RAM)</strong>
+              <small>Sorted in-memory buffer checked first on reads</small>
+            </div>
+          </div>
+          <span class="pipe-arrow">&rarr;</span>
+          <div class="pipe-step">
+            <span class="pipe-num">3</span>
+            <div>
+              <strong>SSTables + Bloom Filters</strong>
+              <small>Immutable sorted disk files skipped via Bloom bits</small>
+            </div>
+          </div>
+        </div>
+
+        <div id="storage-stats-row" class="stats-strip"></div>
+
+        <div class="storage-grid">
+          <!-- Commit Log & MemTable -->
+          <div class="storage-col">
+            <div class="sub-panel">
+              <div class="sub-header">
+                <h3>MemTable (In-Memory Sorted Cache)</h3>
+                <span id="memtable-meter-text" class="mono-tag">0 / 4</span>
+              </div>
+              <div class="meter-track">
+                <div id="memtable-meter-fill" class="meter-fill" style="width: 0%"></div>
+              </div>
+              <div id="memtable-entries" class="kv-entries-list"></div>
+            </div>
+
+            <div class="sub-panel">
+              <div class="sub-header">
+                <h3>Commit Log (Write-Ahead Log)</h3>
+                <span id="wal-count-tag" class="mono-tag">0 entries</span>
+              </div>
+              <div id="wal-entries" class="wal-list"></div>
+            </div>
+
+            <div class="sub-panel">
+              <div class="sub-header">
+                <h3>Hinted Handoff Queue (Held for Down Peers)</h3>
+                <span id="node-hints-tag" class="mono-tag">0 hints</span>
+              </div>
+              <div id="node-hints-list" class="kv-entries-list"></div>
+            </div>
+          </div>
+
+          <!-- SSTables & Interactive Bloom Filter Probe -->
+          <div class="storage-col">
+            <div class="sub-panel">
+              <div class="sub-header">
+                <h3>Immutable SSTables &amp; Bloom Filters</h3>
+                <span id="sstable-count-tag" class="mono-tag">0 files</span>
+              </div>
+
+              <div class="bloom-probe-bar">
+                <input
+                  id="input-bloom-probe"
+                  type="text"
+                  placeholder="Probe a key against Bloom Filters (e.g. profile:ada or missing:key)"
+                />
+                <button id="btn-bloom-probe" class="btn btn-secondary btn-sm" type="button">
+                  Probe Key
+                </button>
+              </div>
+              <div id="bloom-probe-summary" class="muted-note"></div>
+
+              <div id="sstables-list" class="sstables-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ============================================================ -->
+    <!-- VIEW 3: FAILURES, GOSSIP & MERKLE TREE ANTI-ENTROPY           -->
+    <!-- ============================================================ -->
+    <main id="view-failures" class="workspace-view">
+      <div class="failures-top-grid">
+        <!-- Network Partition Simulator -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Network Partition Simulator (CAP)</h2>
+              <p class="panel-subtitle">
+                Assign nodes to Group A or Group B to simulate split-brain partitions
+              </p>
+            </div>
+            <span id="partition-status-pill" class="status-pill status-strong">Connected</span>
+          </div>
+
+          <div id="partition-nodes-list" class="partition-nodes-list"></div>
+
+          <div class="panel-footer-actions">
+            <button id="btn-apply-partition" class="btn btn-primary btn-sm" type="button">
+              Apply Partition
+            </button>
+            <button id="btn-heal-partition" class="btn btn-secondary btn-sm" type="button">
+              Heal Partition
+            </button>
+          </div>
+        </section>
+
+        <!-- Gossip Protocol Failure Detection -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Gossip Protocol (Failure Detection)</h2>
+              <p class="panel-subtitle">
+                Heartbeat counters exchanged with random peers (Suspect &ge; 2 ticks · Down &ge; 4 ticks)
+              </p>
+            </div>
+            <span id="gossip-tick-badge" class="mono-tag">Tick #0</span>
+          </div>
+
+          <div class="gossip-toolbar">
+            <label for="select-gossip-observer">Observer Node:</label>
+            <select id="select-gossip-observer"></select>
+            <button id="btn-gossip-1" class="btn btn-secondary btn-sm" type="button">
+              Step Gossip +1
+            </button>
+            <button id="btn-gossip-3" class="btn btn-ghost btn-sm" type="button">
+              +3 Ticks
+            </button>
+          </div>
+
+          <div id="gossip-table-wrap" class="table-wrap"></div>
+        </section>
+      </div>
+
+      <!-- Merkle Tree Anti-Entropy Explorer -->
+      <section class="panel merkle-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Merkle Tree Anti-Entropy (Permanent Failure Recovery)</h2>
+            <p class="panel-subtitle">
+              Compare root hashes downward — matching subtrees are skipped, syncing only diverged buckets
+            </p>
+          </div>
+          <div class="merkle-controls">
+            <select id="select-merkle-a" aria-label="First replica"></select>
+            <span class="vs-label">vs</span>
+            <select id="select-merkle-b" aria-label="Second replica"></select>
+            <button id="btn-merkle-compare" class="btn btn-secondary btn-sm" type="button">
+              Compare Trees
+            </button>
+            <button id="btn-merkle-sync" class="btn btn-primary btn-sm" type="button">
+              Run Anti-Entropy Sync
+            </button>
+          </div>
+        </div>
+
+        <div id="merkle-summary-bar" class="merkle-summary-bar"></div>
+        <div class="merkle-svg-wrap">
+          <svg
+            id="merkle-tree-svg"
+            viewBox="0 0 920 310"
+            class="merkle-tree-svg"
+            role="img"
+            aria-label="Merkle Tree Comparison Diagram"
+          ></svg>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -130,5 +130,101 @@ class TestURLShortenerService(unittest.TestCase):
         self.assertAlmostEqual(est["write_qps"], 1157.4, places=1)
 
 
+class TestHTTPRestAPI(unittest.TestCase):
+    """End-to-end tests against the real HTTP server (as used by Postman & browsers)."""
+
+    def test_postman_crud_and_real_301_302_redirect_headers(self) -> None:
+        import http.client
+        import json
+        import threading
+        from http.server import ThreadingHTTPServer
+        from web.server import ShortenerAppState, make_handler
+
+        app_state = ShortenerAppState(db_path=None)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app_state))
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+
+            # 1. POST /api/v1/data/shorten -> 201 Created
+            payload = json.dumps(
+                {
+                    "longUrl": "https://example.com/postman-test",
+                    "customAlias": "pm-301",
+                    "redirectCode": 301,
+                }
+            )
+            conn.request(
+                "POST",
+                "/api/v1/data/shorten",
+                body=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            resp = conn.getresponse()
+            body = json.loads(resp.read().decode())
+            self.assertEqual(resp.status, 201)
+            self.assertEqual(body["shortKey"], "pm-301")
+            self.assertEqual(body["redirectCode"], 301)
+
+            # 2. Duplicate custom alias -> 409 Conflict
+            conn.request(
+                "POST",
+                "/api/v1/data/shorten",
+                body=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 409)
+
+            # 3. GET /api/v1/pm-301 -> real 301 Moved Permanently with diagnostic headers
+            conn.request(
+                "GET",
+                "/api/v1/pm-301",
+                headers={"User-Agent": "PostmanRuntime/7.40.0"},
+            )
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 301)
+            self.assertEqual(resp.getheader("Location"), "https://example.com/postman-test")
+            self.assertEqual(resp.getheader("X-Shortener-Cache"), "HIT")
+            self.assertEqual(resp.getheader("X-Shortener-Clicks"), "1")
+
+            # 4. GET /api/v1/urls/pm-301/analytics -> records real User-Agent
+            conn.request("GET", "/api/v1/urls/pm-301/analytics")
+            resp = conn.getresponse()
+            analytics = json.loads(resp.read().decode())
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(analytics["total_clicks"], 1)
+            self.assertEqual(analytics["recent_clicks"][0]["user_agent"], "PostmanRuntime/7.40.0")
+
+            # 5. GET /api/v1/urls -> lists URLs from DB
+            conn.request("GET", "/api/v1/urls")
+            resp = conn.getresponse()
+            listed = json.loads(resp.read().decode())
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(any(u["short_url"] == "pm-301" for u in listed["urls"]))
+
+            # 6. DELETE /api/v1/urls/pm-301 -> deletes from DB & cache
+            conn.request("DELETE", "/api/v1/urls/pm-301")
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 200)
+
+            # 7. Subsequent redirect -> 404 Not Found
+            conn.request("GET", "/api/v1/pm-301")
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 404)
+            conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            app_state.service.db.close()
+
+
 if __name__ == "__main__":
     unittest.main()

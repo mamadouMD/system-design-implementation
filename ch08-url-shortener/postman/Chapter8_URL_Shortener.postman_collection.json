@@ -1,0 +1,230 @@
+{
+  "info": {
+    "name": "Chapter 8: URL Shortener (Alex Xu — System Design Interview)",
+    "_postman_id": "c8a1b2c3-4d5e-6f70-8a9b-0c1d2e3f4a5b",
+    "description": "Ready-to-use Postman collection for testing Chapter 8 URL Shortener against PostgreSQL + Redis (via `docker compose up`) or local SQLite (`python3 -m web.server`).\n\nTip for 301 vs 302 redirects:\n- The two 'Inspect Raw Redirect' requests disable auto-following redirects so you can inspect the exact `301`/`302` status, `Location` header, `Cache-Control` header, and `X-Shortener-Cache` (`HIT`/`MISS`) header.\n- To watch real browser 301 caching, paste `http://localhost:8080/api/v1/{{shortKey301}}` into Chrome/Edge/Safari with DevTools Network tab open (Disable Cache UNCHECKED) and load it twice!",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "shortKey",
+      "value": "2TX"
+    },
+    {
+      "key": "shortKey301",
+      "value": "perm-guide"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Health Check (Verify DB & Cache Backend)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/health",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "health"]
+        }
+      }
+    },
+    {
+      "name": "2. Shorten URL — Base62 Sequential (HTTP 302)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 201 Created', () => pm.response.to.have.status(201));",
+              "const data = pm.response.json();",
+              "if (data.shortKey) { pm.collectionVariables.set('shortKey', data.shortKey); }"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"longUrl\": \"https://en.wikipedia.org/wiki/Systems_design\",\n  \"strategy\": \"base62_sequential\",\n  \"redirectCode\": 302\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/data/shorten",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "data", "shorten"]
+        }
+      }
+    },
+    {
+      "name": "3. Shorten URL — Custom Alias (HTTP 301 Permanent)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const data = pm.response.json();",
+              "if (data.shortKey) { pm.collectionVariables.set('shortKey301', data.shortKey); }"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"longUrl\": \"https://bytebytego.com/courses/system-design-interview/design-a-url-shortener\",\n  \"customAlias\": \"perm-guide\",\n  \"redirectCode\": 301\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/data/shorten",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "data", "shorten"]
+        }
+      }
+    },
+    {
+      "name": "4. Shorten URL — Base62 Snowflake 64-bit ID",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"longUrl\": \"https://github.com/mamadouMD/system-design-implementation\",\n  \"strategy\": \"base62_snowflake\",\n  \"redirectCode\": 302\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/data/shorten",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "data", "shorten"]
+        }
+      }
+    },
+    {
+      "name": "5. Shorten URL — Hash + Collision Resolution (with TTL)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"longUrl\": \"https://docs.python.org/3/library/sqlite3.html\",\n  \"strategy\": \"hash_collision\",\n  \"redirectCode\": 302,\n  \"ttlSeconds\": 3600\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/data/shorten",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "data", "shorten"]
+        }
+      }
+    },
+    {
+      "name": "6. Redirect 302 (Raw — Do Not Follow, Inspect Location & X-Shortener-Cache)",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/{{shortKey}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "{{shortKey}}"]
+        }
+      }
+    },
+    {
+      "name": "7. Redirect 301 Permanent (Raw — Do Not Follow, Inspect Cache-Control)",
+      "protocolProfileBehavior": {
+        "followRedirects": false
+      },
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/{{shortKey301}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "{{shortKey301}}"]
+        }
+      }
+    },
+    {
+      "name": "8. Redirect — Follow Automatically (Simulate Browser Redirect)",
+      "protocolProfileBehavior": {
+        "followRedirects": true
+      },
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/{{shortKey}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "{{shortKey}}"]
+        }
+      }
+    },
+    {
+      "name": "9. List All URLs from Database",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/urls?limit=50&offset=0",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "urls"],
+          "query": [
+            { "key": "limit", "value": "50" },
+            { "key": "offset", "value": "0" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "10. Get Single URL Record from Database",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/urls/{{shortKey}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "urls", "{{shortKey}}"]
+        }
+      }
+    },
+    {
+      "name": "11. Get Click Analytics (Includes Real User-Agent)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/urls/{{shortKey}}/analytics",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "urls", "{{shortKey}}", "analytics"]
+        }
+      }
+    },
+    {
+      "name": "12. Delete Short URL from Database & Cache",
+      "request": {
+        "method": "DELETE",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/urls/{{shortKey}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "urls", "{{shortKey}}"]
+        }
+      }
+    }
+  ]
+}

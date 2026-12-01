@@ -582,7 +582,7 @@ function wireEvents() {
   document.getElementById("shorten-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      const data = await apiPost("/api/v1/data/shorten", {
+      const data = await apiPost("/api/shorten", {
         longUrl: document.getElementById("input-long-url").value.trim(),
         strategy: document.getElementById("select-strategy").value,
         redirect_code: Number(document.getElementById("select-redirect-code").value),

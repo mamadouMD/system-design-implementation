@@ -25,8 +25,8 @@ from .base62 import (
     explain_snowflake_id,
 )
 from .bloom_filter import BloomFilter
-from .cache import LRUCache
-from .database import URLDatabase, URLRecord
+from .cache import LRUCache, create_cache
+from .database import URLDatabase, URLRecord, create_database
 from .rate_limiter import TokenBucketRateLimiter
 
 VALID_ALIAS_RE = re.compile(r"^[0-9a-zA-Z_-]{2,32}$")
@@ -108,6 +108,8 @@ class URLShortenerService:
     def __init__(
         self,
         db_path: Optional[Path] = None,
+        database_url: Optional[str] = None,
+        redis_url: Optional[str] = None,
         cache_capacity: int = 8,
         rate_limit_capacity: int = 10,
         rate_limit_refill: float = 1.0,
@@ -115,8 +117,10 @@ class URLShortenerService:
         hash_length: int = 7,
     ) -> None:
         self.db_path = Path(db_path) if db_path else None
-        self.db = URLDatabase(db_path=self.db_path)
-        self.cache = LRUCache(capacity=cache_capacity)
+        self.database_url = database_url
+        self.redis_url = redis_url
+        self.db = create_database(database_url=database_url, db_path=self.db_path)
+        self.cache = create_cache(redis_url=redis_url, capacity=cache_capacity)
         self.bloom = BloomFilter(size=128, num_hashes=3)
         self.rate_limiter = TokenBucketRateLimiter(
             capacity=rate_limit_capacity, refill_rate_per_sec=rate_limit_refill
@@ -367,6 +371,7 @@ class URLShortenerService:
         short_url: str,
         use_browser_cache: bool = False,
         source: str = "simulator",
+        user_agent: str = "",
     ) -> dict:
         """Resolve short_url -> long_url following Chapter 8's cache-aside redirect flow."""
         short_key = short_url.strip().lstrip("/")
@@ -377,6 +382,7 @@ class URLShortenerService:
         if use_browser_cache and short_key in self.browser_301_cache:
             cached = self.browser_301_cache[short_key]
             self.browser_cache_hits += 1
+            existing = self.db.get_by_short(short_key)
             trace = {
                 "ok": True,
                 "short_url": short_key,
@@ -387,9 +393,7 @@ class URLShortenerService:
                 "lru_cache_hit": False,
                 "db_hit": False,
                 "analytics_recorded": False,
-                "click_count": self.db.get_by_short(short_key).click_count
-                if self.db.get_by_short(short_key)
-                else 0,
+                "click_count": existing.click_count if existing else 0,
                 "latency_ms": 0.2,
                 "explanation": (
                     "301 Moved Permanently was cached by the browser! "
@@ -404,14 +408,15 @@ class URLShortenerService:
             )
             return trace
 
-        # Step 1: Check In-Memory LRU Cache
+        # Step 1: Check Cache (Redis or In-Memory LRU)
+        t0 = time.perf_counter()
         cached_val = self.cache.get(short_key)
         lru_hit = cached_val is not None
         db_hit = False
         cache_evicted: Optional[str] = None
         record_dict: Optional[dict] = cached_val
 
-        # Step 2: Cache Miss -> Query SQLite Database
+        # Step 2: Cache Miss -> Query Database (PostgreSQL or SQLite)
         if not lru_hit:
             db_hit = True
             rec = self.db.get_by_short(short_key)
@@ -451,7 +456,8 @@ class URLShortenerService:
 
         assert record_dict is not None
         code = int(record_dict["redirect_code"])
-        new_clicks = self.db.record_click(short_key, code, source=source)
+        new_clicks = self.db.record_click(short_key, code, source=source, user_agent=user_agent)
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
         # If 301, remember in simulated browser cache
         if use_browser_cache and code == 301:
@@ -460,7 +466,11 @@ class URLShortenerService:
                 "cached_at": round(time.time(), 3),
             }
 
-        path_desc = "LRU Cache HIT (~1ms)" if lru_hit else "LRU Cache MISS -> SQLite DB (~12ms) -> Cached"
+        path_desc = (
+            f"{self.cache.backend_name} Cache HIT"
+            if lru_hit
+            else f"{self.cache.backend_name} Cache MISS -> {self.db.backend_name} DB -> Cached"
+        )
         trace = {
             "ok": True,
             "short_url": short_key,
@@ -473,10 +483,12 @@ class URLShortenerService:
             "cache_evicted": cache_evicted,
             "analytics_recorded": True,
             "click_count": new_clicks,
-            "latency_ms": 1.1 if lru_hit else 12.4,
+            "latency_ms": elapsed_ms,
+            "db_backend": self.db.backend_name,
+            "cache_backend": self.cache.backend_name,
             "explanation": (
-                f"{path_desc}. Returned HTTP {code} ({'Moved Permanently' if code == 301 else 'Found'}) "
-                f"and recorded click #{new_clicks}."
+                f"{path_desc} ({elapsed_ms}ms). Returned HTTP {code} "
+                f"({'Moved Permanently' if code == 301 else 'Found'}) and recorded click #{new_clicks}."
             ),
         }
         self.last_read_trace = trace
@@ -486,6 +498,48 @@ class URLShortenerService:
             trace,
         )
         return trace
+
+    def get_url_details(self, short_url: str, click_limit: int = 50) -> Optional[dict]:
+        """Retrieve a URL record and its recorded click events directly from the database."""
+        short_key = short_url.strip().lstrip("/")
+        rec = self.db.get_by_short(short_key)
+        if rec is None:
+            return None
+        clicks = self.db.get_clicks(short_key, limit=click_limit)
+        return {
+            "record": rec.to_dict(),
+            "recent_clicks": clicks,
+            "db_backend": self.db.backend_name,
+        }
+
+    def get_analytics(self, short_url: str, limit: int = 50) -> Optional[dict]:
+        """Return analytics summary and individual click logs for a shortened URL."""
+        details = self.get_url_details(short_url, click_limit=limit)
+        if details is None:
+            return None
+        rec = details["record"]
+        clicks = details["recent_clicks"]
+        by_source: Dict[str, int] = {}
+        for c in clicks:
+            by_source[c["source"]] = by_source.get(c["source"], 0) + 1
+        return {
+            "short_url": rec["short_url"],
+            "long_url": rec["long_url"],
+            "redirect_code": rec["redirect_code"],
+            "total_clicks": rec["click_count"],
+            "clicks_by_source": by_source,
+            "recent_clicks": clicks,
+        }
+
+    def delete_url(self, short_url: str) -> bool:
+        """Delete a shortened URL from the database and evict it from caches."""
+        short_key = short_url.strip().lstrip("/")
+        deleted = self.db.delete_by_short(short_key)
+        if deleted:
+            self.cache.delete(short_key)
+            self.browser_301_cache.pop(short_key, None)
+            self._record_event("DELETE", f"DELETE /{short_key} removed from DB and cache", {"short_url": short_key})
+        return deleted
 
     # ------------------------------------------------------------------
     # Configuration & Controls

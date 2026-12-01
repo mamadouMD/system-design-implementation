@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chapter 8: URL Shortener — Visual Explorer</title>
+  <meta
+    name="description"
+    content="Interactive visual explorer for Chapter 8 (Design a URL Shortener) of Alex Xu's System Design Interview: Base62 Conversion, Snowflake IDs, Hash + Collision Resolution, Bloom Filters, 301 vs 302 Redirects, LRU Cache, SQLite, Rate Limiting, and Capacity Estimation."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-kicker">System Design Implementation · Ch. 8</div>
+        <h1>URL Shortener</h1>
+      </div>
+
+      <div class="topbar-meta">
+        <div id="header-metrics-pill" class="status-pill status-strong">
+          0 URLs · Cache Hit 0% · 0 Clicks
+        </div>
+        <button id="btn-reset" class="btn btn-ghost" type="button">
+          Reset Lab
+        </button>
+      </div>
+    </header>
+
+    <!-- Guided Chapter 8 Labs -->
+    <section class="scenarios-strip" aria-label="Guided Chapter 8 Labs">
+      <div class="scenarios-label">Guided Labs</div>
+      <div class="scenarios-list">
+        <button class="scenario-btn" data-scenario="base62_example" type="button">
+          1. Base62 (11157 &rarr; 2TX) &amp; Snowflake
+        </button>
+        <button class="scenario-btn" data-scenario="hash_collision" type="button">
+          2. Hash + Collision &amp; Bloom Filter
+        </button>
+        <button class="scenario-btn" data-scenario="redirect_301_vs_302" type="button">
+          3. HTTP 301 vs 302 Redirects
+        </button>
+        <button class="scenario-btn" data-scenario="lru_cache_eviction" type="button">
+          4. LRU Cache Hits &amp; Evictions
+        </button>
+        <button class="scenario-btn" data-scenario="rate_limiter_burst" type="button">
+          5. Rate Limiter (HTTP 429)
+        </button>
+      </div>
+    </section>
+
+    <!-- Scenario Narrative Banner -->
+    <aside id="scenario-banner" class="scenario-banner hidden" aria-live="polite">
+      <div class="scenario-banner-body">
+        <strong id="scenario-banner-title"></strong>
+        <p id="scenario-banner-text"></p>
+      </div>
+      <button id="btn-close-banner" class="btn-icon" type="button" aria-label="Dismiss guide">
+        &times;
+      </button>
+    </aside>
+
+    <!-- Primary Workspace Tabs -->
+    <nav class="tab-nav" role="tablist" aria-label="Explorer Views">
+      <button
+        id="tab-lab"
+        class="tab-btn active"
+        role="tab"
+        aria-selected="true"
+        data-view="lab"
+        type="button"
+      >
+        Shorten &amp; Redirect Lab
+      </button>
+      <button
+        id="tab-infra"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        data-view="infra"
+        type="button"
+      >
+        LRU Cache, DB, Bloom &amp; Rate Limiter
+      </button>
+      <button
+        id="tab-math"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        data-view="math"
+        type="button"
+      >
+        Base62 Math &amp; Capacity Estimator
+      </button>
+    </nav>
+
+    <!-- ============================================================ -->
+    <!-- VIEW 1: SHORTEN & REDIRECT LAB                                -->
+    <!-- ============================================================ -->
+    <main id="view-lab" class="workspace-view active">
+      <div class="two-col-layout">
+        <!-- Left Column: Shorten Form + Write Trace -->
+        <div class="col-stack">
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Shorten URL <span class="mono-tag">POST /api/v1/data/shorten</span></h2>
+                <p class="panel-subtitle">
+                  Compare Base62 Conversion (Sequential / Snowflake) vs. Hash + Collision Resolution
+                </p>
+              </div>
+            </div>
+
+            <form id="shorten-form" class="shorten-form">
+              <div class="field">
+                <label for="input-long-url">Long URL</label>
+                <input
+                  id="input-long-url"
+                  type="text"
+                  placeholder="https://en.wikipedia.org/wiki/Systems_design"
+                  value="https://bytebytego.com/courses/system-design-interview/design-a-url-shortener"
+                  required
+                />
+              </div>
+
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="select-strategy">Shortening Strategy</label>
+                  <select id="select-strategy">
+                    <option value="base62_sequential">Base62 — Sequential ID (11157 → 2TX)</option>
+                    <option value="base62_snowflake">Base62 — 64-bit Snowflake Unique ID</option>
+                    <option value="hash_collision">Hash + Collision Resolution (MD5 + Bloom)</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="select-redirect-code">Redirect Status Code</label>
+                  <select id="select-redirect-code">
+                    <option value="302">302 Found (Analytics Friendly)</option>
+                    <option value="301">301 Moved Permanently (Browser Cached)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-grid-2">
+                <div class="field">
+                  <label for="input-alias">Custom Alias (optional)</label>
+                  <input id="input-alias" type="text" placeholder="e.g. ch8-demo" />
+                </div>
+                <div class="field">
+                  <label for="input-ttl">TTL Expiration in sec (optional)</label>
+                  <input id="input-ttl" type="number" min="1" placeholder="e.g. 60" />
+                </div>
+              </div>
+
+              <div class="form-footer">
+                <button id="btn-shorten" class="btn btn-primary" type="submit">
+                  Shorten URL
+                </button>
+                <label class="inline-check" for="cfg-dedup">
+                  <input id="cfg-dedup" type="checkbox" />
+                  <span>Deduplicate existing long URLs</span>
+                </label>
+              </div>
+            </form>
+
+            <!-- Last Write Path Trace -->
+            <div id="write-trace-card" class="trace-card"></div>
+          </section>
+
+          <!-- Event Log -->
+          <section class="panel">
+            <div class="panel-header">
+              <h2>System Event Log</h2>
+              <span class="muted-note">Most recent first</span>
+            </div>
+            <div id="event-log" class="event-log"></div>
+          </section>
+        </div>
+
+        <!-- Right Column: Redirect Simulator + Stored URLs -->
+        <div class="col-stack">
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Redirect Simulator <span class="mono-tag">GET /r/{shortUrl}</span></h2>
+                <p class="panel-subtitle">
+                  Trace Browser 301 Cache &rarr; Server LRU Cache &rarr; SQLite DB &rarr; Click Analytics
+                </p>
+              </div>
+            </div>
+
+            <div class="redirect-controls">
+              <div class="field" style="flex: 1; min-width: 170px;">
+                <label for="select-short-key">Short URL to Visit</label>
+                <select id="select-short-key"></select>
+              </div>
+
+              <label class="toggle-box" for="toggle-browser-cache">
+                <input id="toggle-browser-cache" type="checkbox" checked />
+                <span>
+                  <strong>Browser 301 Cache</strong>
+                  <small>Bypasses server on 301</small>
+                </span>
+              </label>
+
+              <button id="btn-simulate-visit" class="btn btn-primary" type="button">
+                Simulate Visit
+              </button>
+              <a
+                id="link-live-redirect"
+                class="btn btn-secondary"
+                href="#"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Open Real /r/
+              </a>
+            </div>
+
+            <!-- Visual Read Path Pipeline -->
+            <div id="read-pipeline" class="pipeline-row">
+              <div id="pipe-browser" class="pipe-node">
+                <span class="pipe-title">1. Browser 301 Cache</span>
+                <small id="pipe-browser-note">Idle</small>
+              </div>
+              <span class="pipe-arrow">&rarr;</span>
+              <div id="pipe-lru" class="pipe-node">
+                <span class="pipe-title">2. Server LRU Cache</span>
+                <small id="pipe-lru-note">Idle</small>
+              </div>
+              <span class="pipe-arrow">&rarr;</span>
+              <div id="pipe-db" class="pipe-node">
+                <span class="pipe-title">3. SQLite Database</span>
+                <small id="pipe-db-note">Idle</small>
+              </div>
+              <span class="pipe-arrow">&rarr;</span>
+              <div id="pipe-analytics" class="pipe-node">
+                <span class="pipe-title">4. Click Analytics</span>
+                <small id="pipe-analytics-note">Idle</small>
+              </div>
+            </div>
+
+            <div id="read-trace-card" class="trace-card"></div>
+          </section>
+
+          <!-- Stored URL Mappings Table -->
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>URL Mappings Table (SQLite)</h2>
+                <p class="panel-subtitle">
+                  Click "Visit" on any row to test its 301/302 redirect &amp; LRU cache path
+                </p>
+              </div>
+              <span id="urls-count-tag" class="mono-tag">0 URLs</span>
+            </div>
+            <div id="urls-table-wrap" class="table-wrap"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <!-- ============================================================ -->
+    <!-- VIEW 2: LRU CACHE, SQLITE DB, BLOOM FILTER & RATE LIMITER     -->
+    <!-- ============================================================ -->
+    <main id="view-infra" class="workspace-view">
+      <!-- LRU Cache Panel -->
+      <section class="panel" style="margin-bottom: 16px;">
+        <div class="panel-header">
+          <div>
+            <h2>In-Memory LRU Cache (Read-Heavy Scaling)</h2>
+            <p class="panel-subtitle">
+              Most Recently Used (left) &rarr; Least Recently Used (right, evicted first on overflow)
+            </p>
+          </div>
+          <div class="panel-actions">
+            <div class="stepper-inline">
+              <span>Capacity:</span>
+              <button id="btn-cache-dec" class="step-btn" type="button">−</button>
+              <strong id="cache-cap-val" class="mono">8</strong>
+              <button id="btn-cache-inc" class="step-btn" type="button">+</button>
+            </div>
+            <button id="btn-clear-cache" class="btn btn-secondary btn-sm" type="button">
+              Clear Caches
+            </button>
+          </div>
+        </div>
+
+        <div id="cache-stats-strip" class="stats-strip"></div>
+        <div id="lru-slots" class="lru-slots"></div>
+        <div id="evictions-bar" class="muted-note" style="margin-top: 10px;"></div>
+      </section>
+
+      <div class="two-col-layout">
+        <!-- Bloom Filter + SQLite Stats -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Bloom Filter &amp; SQLite Database</h2>
+              <p class="panel-subtitle">
+                Fast negative check skips DB queries during Hash + Collision Resolution
+              </p>
+            </div>
+            <span id="bloom-fill-tag" class="mono-tag">0% full</span>
+          </div>
+
+          <div id="db-stats-strip" class="stats-strip"></div>
+
+          <div class="bloom-probe-row">
+            <input
+              id="input-bloom-probe"
+              type="text"
+              placeholder="Probe a candidate short key (e.g. 2TX or zzz9999)"
+            />
+            <button id="btn-bloom-probe" class="btn btn-secondary btn-sm" type="button">
+              Probe Bloom
+            </button>
+          </div>
+          <div id="bloom-probe-result" class="muted-note" style="margin-bottom: 8px;"></div>
+          <div id="bloom-grid" class="bloom-grid"></div>
+        </section>
+
+        <!-- Token Bucket Rate Limiter -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Token Bucket Rate Limiter</h2>
+              <p class="panel-subtitle">
+                Protects POST /shorten from burst abuse (returns HTTP 429 Too Many Requests)
+              </p>
+            </div>
+            <button id="btn-fire-burst" class="btn btn-primary btn-sm" type="button">
+              Fire 6-Req Burst
+            </button>
+          </div>
+
+          <div id="rl-stats-strip" class="stats-strip"></div>
+          <div id="rl-clients-list" class="rl-clients-list"></div>
+          <div id="burst-output" class="burst-output hidden"></div>
+        </section>
+      </div>
+    </main>
+
+    <!-- ============================================================ -->
+    <!-- VIEW 3: BASE62 MATH & BACK-OF-THE-ENVELOPE ESTIMATOR          -->
+    <!-- ============================================================ -->
+    <main id="view-math" class="workspace-view">
+      <div class="two-col-layout">
+        <!-- Interactive Base62 & Snowflake Converter -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Base62 &amp; Snowflake ID Workbench</h2>
+              <p class="panel-subtitle">
+                Alphabet: <code class="mono">0-9a-zA-Z</code> (62 symbols) · Chapter 8 worked example: <code class="mono">11157 → 2TX</code>
+              </p>
+            </div>
+          </div>
+
+          <div class="converter-row">
+            <div class="field" style="flex: 1;">
+              <label for="input-b62-decimal">Base-10 Integer ID</label>
+              <input id="input-b62-decimal" type="number" min="0" value="11157" />
+            </div>
+            <button id="btn-b62-encode" class="btn btn-primary" type="button">Encode &rarr;</button>
+            <div class="field" style="flex: 1;">
+              <label for="input-b62-code">Base62 Short Key</label>
+              <input id="input-b62-code" type="text" value="2TX" />
+            </div>
+            <button id="btn-b62-decode" class="btn btn-secondary" type="button">&larr; Decode</button>
+          </div>
+
+          <div class="preset-chips">
+            <button class="chip-btn" data-b62-preset="11157" type="button">Book Example: 11157</button>
+            <button class="chip-btn" data-b62-preset="2009215674938" type="button">Book Ch.8 ID: 2009215674938</button>
+            <button id="btn-gen-snowflake" class="chip-btn" type="button">Generate 64-bit Snowflake ID</button>
+          </div>
+
+          <div id="b62-output" class="b62-output"></div>
+        </section>
+
+        <!-- Back-of-the-Envelope Capacity Estimator -->
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>Back-of-the-Envelope Capacity Estimator</h2>
+              <p class="panel-subtitle">
+                Chapter 8 Step 1 sizing: QPS, 10-year storage, and why short URL length n = 7
+              </p>
+            </div>
+          </div>
+
+          <div class="est-inputs">
+            <div class="field">
+              <label for="est-daily">Daily New URLs</label>
+              <input id="est-daily" type="number" min="1000" step="1000000" value="100000000" />
+            </div>
+            <div class="field">
+              <label for="est-ratio">Read : Write Ratio</label>
+              <input id="est-ratio" type="number" min="1" max="1000" value="10" />
+            </div>
+            <div class="field">
+              <label for="est-years">Retention (Years)</label>
+              <input id="est-years" type="number" min="1" max="100" value="10" />
+            </div>
+            <div class="field">
+              <label for="est-bytes">Avg Bytes / Record</label>
+              <input id="est-bytes" type="number" min="32" max="4096" value="100" />
+            </div>
+          </div>
+
+          <div id="est-summary-strip" class="stats-strip"></div>
+          <div id="est-length-table" class="table-wrap"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -79,6 +79,24 @@ def make_handler(app_state: KVExplorerState):
             self.end_headers()
             self.wfile.write(data)
 
+        def do_HEAD(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path in ("/api/health", "/api/state"):
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.end_headers()
+                return
+            clean = parsed.path.lstrip("/") or "index.html"
+            target = (STATIC_DIR / clean).resolve()
+            if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND, "File not found")
+                return
+            mime, _ = mimetypes.guess_type(str(target))
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", f"{mime or 'application/octet-stream'}; charset=utf-8")
+            self.send_header("Content-Length", str(target.stat().st_size))
+            self.end_headers()
+
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             if parsed.path == "/api/state":
